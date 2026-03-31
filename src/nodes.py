@@ -1,7 +1,7 @@
 ﻿import re
 from typing import List, Optional
 from langchain_community.vectorstores import Chroma
-from langchain_openai import OpenAIEmbeddings
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from .models import SyntheticTOC, AgentState
 
 class GlobalFilterNode:

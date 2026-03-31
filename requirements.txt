@@ -1,7 +1,9 @@
 langchain
-langchain-openai
+langchain-google-genai
 langgraph
 pydantic>=2.0.0
 python-dotenv
 chromadb
-sentence-transformers
+streamlit
+pypdf
+langchain-community

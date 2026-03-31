@@ -31,15 +31,11 @@ st.caption("A Hybrid RAG framework for high-precision retrieval using Structural
 # Sidebar for Setup
 with st.sidebar:
     st.header("1. Document Intake")
-    # Add input for Gemini API Key if not in .env
-    api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        api_key = st.text_input("Enter Gemini API Key", type="password")
     
     uploaded_file = st.file_uploader("Upload a document (.txt or .pdf)", type=["txt", "pdf"])
     
-    if uploaded_file and not st.session_state.pipeline and api_key:
-        os.environ["GOOGLE_API_KEY"] = api_key
+    # Process file if uploaded - using Key from .env
+    if uploaded_file and not st.session_state.pipeline:
         with st.spinner("🏗️ Inducing Structure..."):
             # Handle File Loading
             file_extension = uploaded_file.name.split(".")[-1]
@@ -54,9 +50,35 @@ with st.sidebar:
                 raw_text = "\n".join([p.page_content for p in pages])
                 os.remove(tmp_path)
 
+            # Force reload of environment variables
+            from dotenv import load_dotenv as reload_dotenv
+            reload_dotenv(override=True)
+            
+            api_key = os.getenv("GOOGLE_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+            
+            # Absolute path check for .env
+            if not api_key:
+                env_path = os.path.join(os.getcwd(), ".env")
+                if os.path.exists(env_path):
+                    with open(env_path, "r") as f:
+                        for line in f:
+                            if "GOOGLE_API_KEY" in line:
+                                parts = line.split("=", 1)
+                                if len(parts) > 1:
+                                    api_key = parts[1].strip().strip('"').strip("'")
+                                    os.environ["GOOGLE_API_KEY"] = api_key
+                                    break
+
+            if not api_key:
+                st.error("❌ GOOGLE_API_KEY not found in .env file. Please add it to continue.")
+                st.stop()
+            
+            # Explicitly set the environment variable for the libraries
+            os.environ["GOOGLE_API_KEY"] = api_key
+
             # Initialize GATE-RAG with Gemini
-            llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro", temperature=0)
-            embeddings = GoogleGenerativeAIEmbeddings(model="models/embedding-001")
+            llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro", temperature=0, google_api_key=api_key)
+            embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key)
             
             # Simple chunking for vector store initialization
             chunks = [raw_text[i:i+1000] for i in range(0, len(raw_text), 800)]
@@ -72,7 +94,10 @@ with st.sidebar:
             st.session_state.pipeline = app
             st.session_state.raw_text = raw_text
             st.session_state.toc = results.get("synthetic_toc")
-            st.success("✅ GATE-RAG Engine Online")
+            st.rerun() 
+            
+    if st.session_state.pipeline:
+        st.success("✅ GATE-RAG Engine Online")
 
     if st.session_state.toc:
         st.divider()
@@ -86,33 +111,21 @@ with st.sidebar:
 if st.session_state.pipeline:
     st.divider()
     
-    # Display chat history
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
-            if "metadata" in message:
-                with st.status("🔍 Trace Information"):
-                    st.write(message["metadata"])
+    # Create a container for the chat history
+    chat_container = st.container()
 
-    # Chat Input
-    if prompt := st.chat_input("Ask a question about your document..."):
+    def process_query(prompt):
         # Add user message to history
         st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-
-        # Generate Response
+        
+        # Display response generation
         with st.chat_message("assistant"):
-            cols = st.columns([2, 1])
             with st.status("🧠 GATE-RAG Reasoning...", expanded=True) as status:
                 inputs = {
                     "query": prompt,
                     "raw_text": st.session_state.raw_text,
                     "synthetic_toc": st.session_state.toc
                 }
-                
-                final_answer = ""
-                trace_data = {}
                 
                 # Stream results to show internal node transitions
                 for output in st.session_state.pipeline.stream(inputs):
@@ -140,5 +153,21 @@ if st.session_state.pipeline:
                 "content": final_answer,
                 "metadata": trace_metadata
             })
+
+    # Display chat history in the container
+    with chat_container:
+        for message in st.session_state.messages:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
+                if "metadata" in message:
+                    with st.status("🔍 Trace Information"):
+                        st.write(message["metadata"])
+
+    # Chat Input
+    if prompt := st.chat_input("Ask a question about your document..."):
+        # Refresh the container logic by simply executing the processing
+        process_query(prompt)
+        # Force a rerun to update the chat display properly if needed
+        # st.rerun() 
 else:
     st.info("👈 Please upload a document in the sidebar to activate the GATE-RAG engine.")

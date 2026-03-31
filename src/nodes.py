@@ -1,8 +1,31 @@
 ﻿import re
+import os
 from typing import List, Optional, Union
-from langchain_community.vectorstores import Chroma
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from .models import SyntheticTOC, AgentState
+from .models import SyntheticTOC, AgentState, TOCEntry
+
+# ==========================================
+# CENTRAL UTILITY: Handle Gemini API Lists
+# ==========================================
+def get_clean_text(content: Union[str, list]) -> str:
+    """
+    Standardizes Gemini 2026 API responses. 
+    Converts list of content blocks or plain strings into a clean text string.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and "text" in item:
+                parts.append(item["text"])
+            else:
+                parts.append(str(item))
+        return " ".join(parts)
+    return str(content)
+
+# ==========================================
+# NODES
+# ==========================================
 
 class GlobalFilterNode:
     def __init__(self, vectorstore):
@@ -10,14 +33,11 @@ class GlobalFilterNode:
 
     def __call__(self, state: AgentState):
         print("🔍 [Node: Global Filter] Scanning for relevance...")
-        
-        # Defensive Check: Ensure vectorstore exists
         if self.vectorstore is None:
-            print("⚠️ Warning: Vectorstore is missing. Skipping similarity search.")
             return {"raw_text": state.get("raw_text", "")}
 
         try:
-            # Perform Search
+            # Search FAISS/Chroma for the most relevant context
             docs = self.vectorstore.similarity_search(state["query"], k=3)
             combined_text = "\n\n".join([d.page_content for d in docs])
             return {"raw_text": combined_text}
@@ -28,81 +48,42 @@ class GlobalFilterNode:
 class DocumentArchitectNode:
     def __init__(self, model):
         self.model = model
-        # Pre-bind the structured output for better performance
         self.structured_model = model.with_structured_output(SyntheticTOC)
 
-    def _extract_text(self, content: Union[str, list]) -> str:
-        """Helper to safely extract string text from Gemini's response content."""
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            # Join multiple parts (text blocks) into a single string
-            parts = []
-            for item in content:
-                if isinstance(item, dict) and "text" in item:
-                    parts.append(item["text"])
-                else:
-                    parts.append(str(item))
-            return " ".join(parts)
-        return str(content)
-
-    def __call__(self, state):
+    def __call__(self, state: AgentState):
         print("🏗️  [Node: Architect] Inducing Structure...")
         text = state.get("raw_text", "")
         
-        # Professional Chunking: Overlapping chunks for better context awareness
-        chunk_size = 2000
-        overlap = 500
+        # Overlapping chunks for structural context
+        chunk_size, overlap = 2000, 500
         chunks = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size - overlap)]
         
         tier1_summaries = []
-        
-        # Tier 1: Local Summarization (Structural Induction)
-        for i, chunk in enumerate(chunks):
+        for i, chunk in enumerate(chunks[:2]): # Limit chunks for speed in demo
             try:
-                res = self.model.invoke(f"Summarize the key topics in this block in one short sentence: {chunk}")
-                # FIX: Safely extract string content
-                clean_content = self._extract_text(res.content)
-                tier1_summaries.append(clean_content)
-            except Exception as e:
-                print(f"⚠️ Warning: Failed to summarize chunk {i}: {e}")
-                continue
+                res = self.model.invoke(f"Summarize the key topics in this block: {chunk}")
+                tier1_summaries.append(get_clean_text(res.content))
+            except: continue
 
-        # Join the summaries into a clean string for the global induction phase
         summaries_str = "\n".join(tier1_summaries)
-        
         prompt = f'''
-        Using the following summaries of a document, induce a logical 'Synthetic Table of Contents'.
-        Divide the text into logical chapters. For each, provide:
-        - A Chapter ID (e.g., C1)
-        - A descriptive Title
-        - A summary of facts
-        - Estimated character start and end indices.
-        
-        SUMMARIES:
-        {summaries_str}
-        
-        PREVIEW (First 500 chars): {text[:500]}
-        '''
+            Analyze the provided summaries and induce a logical 'Synthetic Table of Contents' for this document.
+            Identify the distinct logical sections (Segments). For each, provide:
+            - An ID (e.g., S1, S2)
+            - A descriptive Title representing the core theme
+            - A brief summary of facts contained in that section
+            - Accurate character start and end indices.
+            
+            SUMMARIES: {summaries_str}
+            '''
         
         try:
-            # Tier 2: Global Topology Mapping
             toc = self.structured_model.invoke(prompt)
-            print("✅ Topology Induced Successfully.")
+            print("✅ Topology Induced.")
         except Exception as e:
-            # Fallback with error logging to our CRASH_REPORT.txt
-            print(f"❌ Structured Induction Failed: {e}")
-            with open("CRASH_REPORT.txt", "a") as f:
-                f.write(f"\nArchitect Node Fallback Triggered: {str(e)}")
-            
-            fallback_entry = TOCEntry(
-                chapter_id="C1", 
-                title="Full Document", 
-                summary="Auto-generated fallback due to structural parsing error.", 
-                start_char=0, 
-                end_char=len(text)
-            )
-            toc = SyntheticTOC(entries=[fallback_entry], topology="flat")
+            print(f"❌ Structural Induction Failed: {e}")
+            fallback = TOCEntry(chapter_id="C1", title="Full Doc", summary="Fallback", start_char=0, end_char=len(text))
+            toc = SyntheticTOC(entries=[fallback], topology="flat")
             
         return {"synthetic_toc": toc}
 
@@ -112,6 +93,8 @@ class SpeculativeSearchNode:
 
     def __call__(self, state: AgentState):
         print("🚀 [Node: Speculative Search] Finding 'vibe' matches...")
+        if self.vectorstore is None:
+            return {"vector_context": ""}
         docs = self.vectorstore.similarity_search(state["query"], k=2)
         vibe_context = "\n".join([d.page_content for d in docs])
         return {"vector_context": vibe_context}
@@ -122,83 +105,70 @@ class LogicalNavigatorNode:
 
     def __call__(self, state: AgentState):
         print("🧭 [Node: Navigator] Reasoning over Synthetic TOC...")
-        
-        # Build the prompt for navigation
         prompt = f"""
-        Given the following Table of Contents and the User Query, identify which Chapter ID (e.g., C1) contains the answer.
-        Respond ONLY with the ID.
+        You are a professional Document Navigator. 
+        Review the Table of Contents below and the User Query.
+        Identify the ID of the section most likely to contain the specific details required to answer the query.
         
-        QUERY: {state['query']}
-        TOC: {state['synthetic_toc']}
-        """
+        TABLE OF CONTENTS:
+        {state['synthetic_toc']}
         
+        USER QUERY: 
+        "{state['query']}"
+        
+        Respond ONLY with the selected ID (e.g., S3). If no single section is perfect, pick the most relevant one.
+        """        
         try:
             response = self.model.invoke(prompt)
-            
-            # --- THE FIX ---
-            # Instead of response.content.strip(), we handle the list/string case safely
-            content = response.content
-            if isinstance(content, list):
-                # Extract text parts from the list
-                raw_id = " ".join([part['text'] if isinstance(part, dict) and 'text' in part else str(part) for part in content])
-            else:
-                raw_id = str(content)
-                
-            selected_id = raw_id.strip()
-            # ----------------
-            
-            print(f"🎯 Navigator targeted Chapter: `{selected_id}`")
+            selected_id = get_clean_text(response.content).strip()
+            print(f"🎯 Navigator targeted: `{selected_id}`")
             return {"selected_chapter_id": selected_id}
-            
         except Exception as e:
-            print(f"⚠️ Navigator failed: {e}")
-            return {"selected_chapter_id": "C1"} # Safe fallback
+            print(f"⚠️ Navigator Error: {e}")
+            return {"selected_chapter_id": "C1"}
 
 class SurgicalSurgeonNode:
     def __init__(self, model):
         self.model = model
 
     def __call__(self, state: AgentState):
-        selected_id = state.get("selected_chapter_id", "C1")
+        selected_id = state.get("selected_chapter_id")
         toc = state.get("synthetic_toc")
         raw_text = state.get("raw_text", "")
         
+        # Find the target segment by ID
         target = next((e for e in toc.entries if e.chapter_id == selected_id), toc.entries[0])
-        print(f"📍 [Node: Surgeon] Performing surgical slice from {target.title}...")
+        print(f"📍 [Node: Surgeon] Extracting from Segment: {target.title}...")
         
-        start = max(0, target.start_char)
-        end = min(len(raw_text), target.end_char)
-        if end <= start:
-            end = len(raw_text)
-            
-        snippet = raw_text[start:end]
+        # Extracting the precise slice
+        snippet = raw_text[max(0, target.start_char):min(len(raw_text), target.end_char)]
         
-        prompt = f"Answer the query using ONLY the provided text. Query: {state['query']}\n\nText: {snippet}"
+        prompt = f"""
+        Answer the user query based strictly on the provided document segment. 
+        If the answer isn't there, state that the information is missing.
+        
+        QUERY: {state['query']}
+        SEGMENT CONTEXT: 
+        {snippet}
+        """
+
         response = self.model.invoke(prompt)
-        return {"final_answer": response.content}
+        return {"final_answer": get_clean_text(response.content)}
 
 class VerificationCriticNode:
     def __init__(self, model):
         self.model = model
 
     def __call__(self, state: AgentState):
-        print("⚖️  [Node: Critic] Verifying Reasoned Answer vs. Semantic Vibe...")
-        prompt = f'''
-        Compare the 'Reasoned Answer' against the 'Vector Context' to verify accuracy.
-        QUERY: {state["query"]}
-        REASONED ANSWER: {state["final_answer"]}
-        VECTOR CONTEXT: {state["vector_context"]}
+        print("⚖️  [Node: Critic] Verifying Answer...")
+        prompt = f"Does this answer factualy match the context? YES or NO.\nAns: {state['final_answer']}\nCtx: {state['vector_context']}"
         
-        If the answer is factually supported and effectively answers the query without hallucinations, return 'YES'. Otherwise return 'NO'.
-        '''
         response = self.model.invoke(prompt)
-        is_verified = "YES" in response.content.upper()
+        # FIX: Clean the list response before calling .upper()
+        verdict = get_clean_text(response.content).upper()
+        is_verified = "YES" in verdict
         
-        if is_verified:
-            print("✅ [Critic] Verification Passed.")
-        else:
-            print("🔄 [Critic] Verification Failed. Initiating Fallback.")
-            
+        print(f"⚖️  Verification: {'PASSED' if is_verified else 'FAILED'}")
         return {"is_verified": is_verified}
 
 class SemanticFallbackNode:
@@ -206,7 +176,7 @@ class SemanticFallbackNode:
         self.model = model
         
     def __call__(self, state: AgentState):
-        print("🛡️ [Node: Fallback] Using Vector Context to generate final answer...")
-        prompt = f"Answer the query using ONLY the provided vector context. Query: {state['query']}\n\nContext: {state['vector_context']}"
+        print("🛡️ [Node: Fallback] Generating from Vector Context...")
+        prompt = f"Answer using vector context only: {state['query']}\n\nContext: {state['vector_context']}"
         response = self.model.invoke(prompt)
-        return {"final_answer": response.content}
+        return {"final_answer": get_clean_text(response.content)}

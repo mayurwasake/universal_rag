@@ -1,32 +1,49 @@
-from langgraph.graph import StateGraph, END
-from .nodes import DocumentArchitectNode, LogicalNavigator, SurgicalSurgeon, VerificationCritic, SpeculativeSearchNode, GlobalFilterNode
+﻿from langgraph.graph import StateGraph, END
+from .nodes import (
+    GlobalFilterNode, DocumentArchitectNode, LogicalNavigatorNode, 
+    SpeculativeSearchNode, SurgicalSurgeonNode, VerificationCriticNode,
+    SemanticFallbackNode
+)
+from .models import AgentState
 
-def create_us_rag_v2(llm, initial_data: List[str]):
+def create_gate_rag(llm, vectorstore):
     workflow = StateGraph(AgentState)
 
-    # 1. Define Nodes
-    workflow.add_node("global_filter", GlobalFilterNode(initial_data))
+    workflow.add_node("global_filter", GlobalFilterNode(vectorstore))
     workflow.add_node("architect", DocumentArchitectNode(llm))
-    workflow.add_node("navigator", LogicalNavigator(llm))
-    workflow.add_node("speculative_search", SpeculativeSearchNode())
-    workflow.add_node("surgeon", SurgicalSurgeon(llm))
-    workflow.add_node("critic", VerificationCritic(llm))
+    workflow.add_node("navigator", LogicalNavigatorNode(llm))
+    workflow.add_node("speculative_search", SpeculativeSearchNode(vectorstore))
+    workflow.add_node("surgeon", SurgicalSurgeonNode(llm))
+    workflow.add_node("critic", VerificationCriticNode(llm))
+    workflow.add_node("fallback", SemanticFallbackNode(llm))
 
-    # 2. Build the Flow (The Diagram Logic)
     workflow.set_entry_point("global_filter")
     workflow.add_edge("global_filter", "architect")
 
-    # PARALLEL BRANCHING:
-    # Architect triggers BOTH Navigator and Speculative Search
+    # Parallel Branching
     workflow.add_edge("architect", "navigator")
     workflow.add_edge("architect", "speculative_search")
 
-    # Both parallel paths must join at the Surgeon (or Critic)
-    # For simplicity in v2.0, we join at the Surgeon
+    # Join paths
     workflow.add_edge("navigator", "surgeon")
     workflow.add_edge("speculative_search", "surgeon")
-
+    
     workflow.add_edge("surgeon", "critic")
-    workflow.add_edge("critic", END)
+
+    # Conditional logic based on critic's verification
+    def critic_router(state: AgentState):
+        if state.get("is_verified", False):
+            return "verified"
+        return "failed"
+
+    workflow.add_conditional_edges(
+        "critic",
+        critic_router,
+        {
+            "verified": END,
+            "failed": "fallback"
+        }
+    )
+    workflow.add_edge("fallback", END)
 
     return workflow.compile()

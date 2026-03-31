@@ -1,17 +1,14 @@
-import os
+﻿import os
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_community.vectorstores import Chroma
-from src.pipeline import create_us_rag_v2
+from src.pipeline import create_gate_rag
 
 load_dotenv()
 
-def test_us_rag():
-    # 1. Setup Models
+def test_gate_rag():
     llm = ChatOpenAI(model="gpt-4o", temperature=0)
     
-    # 2. Load Messy Data into a Local Vector Store
-    # This simulates your "Blue Box" (Semantic Stream)
     messy_data = [
         "[08:15] Admin: Server A7 has a loose cable in Rack 4.",
         "[09:00] Maintenance: SSD swapped in unit B2.",
@@ -20,29 +17,26 @@ def test_us_rag():
     ]
     vectorstore = Chroma.from_texts(messy_data, OpenAIEmbeddings())
 
-    # 3. Initialize Pipeline
-    app = create_us_rag_v2(llm, vectorstore)
+    app = create_gate_rag(llm, vectorstore)
 
-    # 4. The "Stress Test" Query
     query = "What specific hardware issue was found in the morning and how was it resolved?"
+    print(f"\n🏛️ [GATE-RAG] Query: {query}\n" + "="*50)
     
-    print(f"🚀 [Testing] Query: {query}")
-    
-    # Initial State
     inputs = {
         "query": query,
-        "raw_text": "\n".join(messy_data) # Passing full text for the Architect
+        "raw_text": "\n".join(messy_data)
     }
 
-    # 5. Run and Stream the Node Transitions
     for output in app.stream(inputs):
         for key, value in output.items():
-            print(f"\n--- Node: {key} ---")
-            # Print the most interesting parts of the state change
-            if "synthetic_toc" in value:
-                print(f"Generated {len(value['synthetic_toc'].entries)} Chapters.")
-            if "final_answer" in value:
-                print(f"Answer: {value['final_answer']}")
+            print(f"\n--- Transitioning via Node: {key} ---")
+            if "final_answer" in value and key in ["critic", "fallback", "surgeon"]:
+                pass
+
+    final_state = app.invoke(inputs)
+    print("\n" + "="*50)
+    print(f"🎯 FINAL PRECISE ANSWER:\n{final_state.get('final_answer')}")
+    print("="*50 + "\n")
 
 if __name__ == "__main__":
-    test_us_rag()
+    test_gate_rag()

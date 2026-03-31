@@ -1,4 +1,4 @@
-from typing import List, Optional, TypedDict, Dict
+﻿from typing import List, Optional, TypedDict, Dict
 from pydantic import BaseModel, Field
 
 class TOCEntry(BaseModel):
@@ -17,7 +17,6 @@ class AgentState(TypedDict):
     query: str
     synthetic_toc: Optional[SyntheticTOC]
     selected_chapter_id: Optional[str]
-    # New fields for v2.0 logic
-    vector_context: Optional[str]  # Results from the Speculative Vector Search
+    vector_context: Optional[str]
     final_answer: Optional[str]
     is_verified: bool

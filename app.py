@@ -4,7 +4,8 @@ import tempfile
 from dotenv import load_dotenv
 
 # LangChain & Gemini Imports
-from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
 from langchain_community.document_loaders import PyPDFLoader
 
@@ -113,8 +114,8 @@ def main():
                 
                 if raw_text:
                     # Setup Models
-                    llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro", temperature=0)
-                    embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
+                    llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0)
+                    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
                     
                     # Setup Vector Store
                     chunks = [raw_text[i:i+1000] for i in range(0, len(raw_text), 800)]

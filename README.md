@@ -49,7 +49,7 @@ To eliminate reasoning latency, the system concurrently fires:
    pip install -r requirements.txt
    ```
 2. **Configure Environment:**
-   Create a `.env` file with your `OPENAI_API_KEY`.
+   Create a `.env` file with your `GOOGLE_API_KEY`.
 3. **Run the Engine:**
    ```bash
    python run_us_rag.py

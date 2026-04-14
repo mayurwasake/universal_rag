@@ -1,6 +1,7 @@
 ﻿import os
 from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import ChatOpenAI
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
 from src.pipeline import create_gate_rag
 
@@ -15,7 +16,7 @@ def test_gate_rag():
         "[10:30] Network error: Gateway timeout at 192.168.1.1.",
         "[11:00] Fixed loose cable on Server A7. System stabilized."
     ]
-    vectorstore = Chroma.from_texts(messy_data, OpenAIEmbeddings())
+    vectorstore = Chroma.from_texts(messy_data, HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2"))
 
     app = create_gate_rag(llm, vectorstore)
 
